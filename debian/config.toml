@@ -1,0 +1,27 @@
+listen = "127.0.0.1:8577"
+allowed_origins = ["https://vogtland.freifunk.net"]
+success_url = "/kontakt/gesendet/"
+error_url = "/kontakt/fehler/"
+
+[mail]
+from = "vogtland.freifunk.net <wordpress@vogtland.freifunk.net>"
+to = "kontakt@freifunk-vogtland.net"
+
+# Mail server on the same host
+host = "localhost"
+port = 25
+tls = "none"
+
+# External mail server, tls = "implicit" (port 465) or "starttls" (port 587)
+#host = "mail.example.org"
+#port = 465
+#tls = "implicit"
+#login = { username = "kontaktformular", password = "smtp-password" }
+
+[captcha]
+# Relative file names refer to LoadCredential= of the systemd unit
+secret = "captcha-secret"
+# Work for the browser: PBKDF2 iterations per try and maximum number of tries
+#cost = 5000
+#max_counter = 5000
+#lifetime_seconds = 1200

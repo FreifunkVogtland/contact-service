@@ -1,0 +1,35 @@
+[Unit]
+Description=Contact form backend for vogtland.freifunk.net
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/contact-service /etc/contact-service/config.toml
+LoadCredential=captcha-secret:/etc/contact-service/captcha-secret
+Restart=on-failure
+# Longer than SEND_TIMEOUT, so that a mail in progress is still sent
+TimeoutStopSec=25
+
+DynamicUser=yes
+CapabilityBoundingSet=
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+MemoryMax=128M
+PrivateDevices=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
