@@ -24,7 +24,7 @@ use crate::config::{
     Tls,
 };
 
-/// Must be shorter than TimeoutStopSec= in debian/service
+/// Together with the timeout of Akismet, it must be shorter than TimeoutStopSec= in debian/service
 const SEND_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub struct ContactMessage {
@@ -66,7 +66,7 @@ impl Mailer {
         })
     }
 
-    pub async fn send(&self, contact: ContactMessage) -> Result<()> {
+    pub async fn send(&self, contact: &ContactMessage) -> Result<()> {
         let message = Message::builder()
             .from(self.from.clone())
             .to(self.to.clone())
@@ -122,7 +122,7 @@ mod tests {
 
         let result = Mailer::new(config)
             .unwrap()
-            .send(ContactMessage {
+            .send(&ContactMessage {
                 name: "a".to_owned(),
                 email: "a@example.com".parse().unwrap(),
                 subject: String::new(),

@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{
+    Context,
+    Result,
+};
 use axum::{
     Form,
     Json,
@@ -35,6 +38,10 @@ use tracing::{
 };
 
 use crate::{
+    akismet::{
+        Akismet,
+        Visitor,
+    },
     captcha::Captcha,
     config::Config,
     mail::{
@@ -43,6 +50,7 @@ use crate::{
     },
 };
 
+const FORWARDED_FOR: &str = "x-forwarded-for";
 const MAX_BODY_BYTES: usize = 64 * 1024;
 
 struct App {
@@ -50,6 +58,7 @@ struct App {
     success_url: String,
     error_url: String,
     captcha: Captcha,
+    akismet: Option<Akismet>,
     mailer: Mailer,
 }
 
@@ -68,11 +77,21 @@ struct ContactForm {
 
 pub fn router(config: Config) -> Result<Router> {
     let mailer = Mailer::new(config.mail)?;
+    let akismet = config.akismet.map(Akismet::new).transpose()?;
+    info!(
+        "Akismet is {}",
+        if akismet.is_some() {
+            "enabled"
+        } else {
+            "disabled"
+        }
+    );
     Ok(routes(Arc::new(App {
         allowed_origins: config.allowed_origins,
         success_url: config.success_url,
         error_url: config.error_url,
         captcha: Captcha::new(config.captcha),
+        akismet,
         mailer,
     })))
 }
@@ -119,9 +138,9 @@ async fn process(
     form: Result<Form<ContactForm>, FormRejection>,
 ) -> Result<(), String> {
     let origin = headers.get(header::ORIGIN).and_then(|o| o.to_str().ok());
-    if !origin.is_some_and(|origin| app.allowed_origins.iter().any(|o| o == origin)) {
-        return Err("origin not allowed".to_owned());
-    }
+    let origin = origin
+        .filter(|origin| app.allowed_origins.iter().any(|o| o == origin))
+        .ok_or("origin not allowed")?;
 
     let Form(form) = form.map_err(|e| format!("unreadable form ({})", e.status()))?;
     if !form.website.is_empty() {
@@ -130,17 +149,48 @@ async fn process(
     let altcha = form.altcha.clone();
     let message = validate(form)?;
 
-    // Redeem last, so that a rejected form does not use up the solution
+    // Redeem after the validation, so that an invalid form does not use up the
+    // solution. Akismet comes later, otherwise bots could use up its quota.
     let ticket = app
         .captcha
         .redeem(&altcha)
         .map_err(|e| format!("captcha: {e:?}"))?;
-    if let Err(e) = app.mailer.send(message).await {
+    if let Some(akismet) = &app.akismet {
+        match check_spam(akismet, origin, headers, &message).await {
+            Ok(true) => return Err("spam according to Akismet".to_owned()),
+            Ok(false) => {}
+            // A problem with Akismet must not block the contact form
+            Err(e) => warn!("message not checked by Akismet: {e:#}"),
+        }
+    }
+    if let Err(e) = app.mailer.send(&message).await {
         app.captcha.release(ticket);
         error!("cannot send mail: {e:#}");
         return Err("mail not sent".to_owned());
     }
     Ok(())
+}
+
+async fn check_spam(
+    akismet: &Akismet,
+    site: &str,
+    headers: &HeaderMap,
+    message: &ContactMessage,
+) -> Result<bool> {
+    let get = |name| headers.get(name).and_then(|v| v.to_str().ok());
+    // The web server appends the real address. The visitor controls everything before it.
+    let ip = headers
+        .get_all(FORWARDED_FOR)
+        .iter()
+        .next_back()
+        .and_then(|v| v.to_str().ok()?.rsplit(',').next()?.trim().parse().ok())
+        .context("no valid X-Forwarded-For from the web server")?;
+    let visitor = Visitor {
+        ip,
+        user_agent: get(header::USER_AGENT.as_str()).unwrap_or_default(),
+        referrer: get(header::REFERER.as_str()).unwrap_or_default(),
+    };
+    akismet.is_spam(site, &visitor, message).await
 }
 
 fn validate(form: ContactForm) -> Result<ContactMessage, String> {
@@ -184,7 +234,10 @@ fn validate(form: ContactForm) -> Result<ContactMessage, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::captcha::tests::solve;
+    use crate::{
+        captcha::tests::solve,
+        config::AkismetConfig,
+    };
     use axum::{
         body::Body,
         http::Request,
@@ -199,12 +252,17 @@ mod tests {
     }
 
     fn fixture(name: &str, mails: AsyncStubTransport) -> Fixture {
+        fixture_with(name, mails, None)
+    }
+
+    fn fixture_with(name: &str, mails: AsyncStubTransport, akismet: Option<Akismet>) -> Fixture {
         let config = crate::config::tests::config(name, "none", false).unwrap();
         let app = Arc::new(App {
             allowed_origins: config.allowed_origins,
             success_url: config.success_url,
             error_url: config.error_url,
             captcha: Captcha::new(config.captcha),
+            akismet,
             mailer: Mailer::stub(config.mail, mails.clone()),
         });
         let router = routes(app.clone());
@@ -226,7 +284,9 @@ mod tests {
 
         async fn post_from(&self, origin: Option<&str>, form: &[(&str, String)]) -> String {
             let mut request = Request::post("/api/contact")
-                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::USER_AGENT, "Browser/1.0")
+                .header(FORWARDED_FOR, "192.0.2.66, 198.51.100.7");
             if let Some(origin) = origin {
                 request = request.header(header::ORIGIN, origin);
             }
@@ -348,5 +408,79 @@ mod tests {
         assert_eq!(f.post(&invalid).await, "/error/");
         assert_eq!(f.post(&form).await, "/error/");
         assert!(f.app.captcha.redeem(payload).is_ok());
+    }
+
+    type Requests = Arc<std::sync::Mutex<Vec<std::collections::HashMap<String, String>>>>;
+
+    async fn akismet(answer: (StatusCode, &'static str)) -> (Akismet, Requests) {
+        let requests = Requests::default();
+        let seen = requests.clone();
+        let router = Router::new().route(
+            "/",
+            post(async move |Form(form)| {
+                seen.lock().unwrap().push(form);
+                answer
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        let config = AkismetConfig {
+            key: crate::config::Secret("key".to_owned()),
+        };
+        (Akismet::with_url(config, url).unwrap(), requests)
+    }
+
+    #[tokio::test]
+    async fn akismet_rejects_spam() {
+        let (akismet, requests) = akismet((StatusCode::OK, "true")).await;
+        let f = fixture_with("spam", AsyncStubTransport::new_ok(), Some(akismet));
+        let form = f.form();
+        assert_eq!(f.post(&form).await, "/error/");
+        assert!(f.mails.messages().await.is_empty());
+        // The solution is used up
+        assert!(f.app.captcha.redeem(&form.last().unwrap().1).is_err());
+
+        let requests = requests.lock().unwrap();
+        let [request] = requests.as_slice() else {
+            panic!("expected one request");
+        };
+        for (key, value) in [
+            ("api_key", "key"),
+            ("blog", "https://example.org"),
+            ("user_ip", "198.51.100.7"),
+            ("user_agent", "Browser/1.0"),
+            ("comment_type", "contact-form"),
+            ("comment_author", "Jörg Müller"),
+            ("comment_author_email", "joerg@example.com"),
+            ("comment_content", "Grüße\n\nHallo,\nschöner Router"),
+        ] {
+            assert_eq!(request[key], value, "{key}");
+        }
+    }
+
+    #[tokio::test]
+    async fn akismet_accepts_ham_and_its_errors_do_not_block() {
+        for (name, answer) in [
+            ("ham", (StatusCode::OK, "false")),
+            ("invalid-key", (StatusCode::OK, "invalid")),
+            ("outage", (StatusCode::INTERNAL_SERVER_ERROR, "true")),
+        ] {
+            let (akismet, requests) = akismet(answer).await;
+            let f = fixture_with(name, AsyncStubTransport::new_ok(), Some(akismet));
+            assert_eq!(f.post(&f.form()).await, "/ok/", "{name}");
+            assert_eq!(f.mails.messages().await.len(), 1);
+            assert_eq!(requests.lock().unwrap().len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn akismet_is_not_asked_without_captcha() {
+        let (akismet, requests) = akismet((StatusCode::OK, "false")).await;
+        let f = fixture_with("quota", AsyncStubTransport::new_ok(), Some(akismet));
+        let mut form = f.form();
+        set(&mut form, "altcha", "bogus");
+        assert_eq!(f.post(&form).await, "/error/");
+        assert!(requests.lock().unwrap().is_empty());
     }
 }

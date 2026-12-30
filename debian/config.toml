@@ -25,3 +25,8 @@ secret = "captcha-secret"
 #cost = 5000
 #max_counter = 5000
 #lifetime_seconds = 1200
+
+# Rejects messages which Akismet considers spam. It sends the message, the name,
+# the mail address and the IP address of the visitor to Akismet.
+#[akismet]
+#key = "akismet-key"

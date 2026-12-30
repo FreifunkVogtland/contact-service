@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+mod akismet;
 mod captcha;
 mod config;
 mod mail;

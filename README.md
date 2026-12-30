@@ -41,3 +41,21 @@ an older Debian release.
 
 `journalctl -u contact-service` shows why a message was rejected, but not its
 content. Only an error of the mail server may quote the sender address.
+
+## Akismet (optional)
+
+Akismet can check the messages, too. It is disabled as long as there is no
+`[akismet]` section in `config.toml`. Messages which are considered spam are
+rejected and the visitor sees the error page. When Akismet is not available, the
+message is sent without this check.
+
+Store the API key in `/etc/contact-service/akismet-key` (mode 600), enable the
+section in `config.toml` and add the key to the unit with
+`systemctl edit contact-service`:
+
+    [Service]
+    LoadCredential=akismet-key:/etc/contact-service/akismet-key
+
+The message, the name, the mail address and the IP address of the visitor are
+sent to Akismet. Mention this in the privacy policy first. To test it, use
+`akismet-guaranteed-spam@example.com` as the mail address.

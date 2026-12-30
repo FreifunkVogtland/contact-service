@@ -26,6 +26,8 @@ pub struct Config {
     pub error_url: String,
     pub mail: MailConfig,
     pub captcha: CaptchaConfig,
+    /// No check when it is missing
+    pub akismet: Option<AkismetConfig>,
 }
 
 #[derive(Deserialize)]
@@ -67,6 +69,12 @@ pub struct CaptchaConfig {
     pub max_counter: u32,
     #[serde(default = "default_lifetime")]
     pub lifetime_seconds: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AkismetConfig {
+    pub key: Secret,
 }
 
 fn default_cost() -> u32 {
@@ -116,6 +124,10 @@ impl Config {
         ensure!(
             config.captcha.secret.0.len() >= 32,
             "the captcha secret needs at least 32 characters"
+        );
+        ensure!(
+            config.akismet.as_ref().is_none_or(|a| !a.key.0.is_empty()),
+            "the Akismet key is empty"
         );
         ensure!(
             config.captcha.cost > 0 && config.captcha.max_counter >= 2,
@@ -187,9 +199,16 @@ pub mod tests {
             std::env::temp_dir().join(format!("contact-service-example-{}", std::process::id()));
         std::fs::write(&secret, "0123456789abcdef0123456789abcdef").unwrap();
         let example = include_str!("../debian/config.toml")
-            .replace("\"captcha-secret\"", &format!("{secret:?}"));
+            .replace("\"captcha-secret\"", &format!("{secret:?}"))
+            .replace("\"akismet-key\"", &format!("{secret:?}"));
         let config = Config::parse(&example);
+        let with_akismet = Config::parse(
+            &example
+                .replace("#[akismet]", "[akismet]")
+                .replace("#key =", "key ="),
+        );
         std::fs::remove_file(secret).unwrap();
-        config.unwrap();
+        assert!(config.unwrap().akismet.is_none());
+        assert!(with_akismet.unwrap().akismet.is_some());
     }
 }

@@ -7,8 +7,9 @@ After=network-online.target
 ExecStart=/usr/bin/contact-service /etc/contact-service/config.toml
 LoadCredential=captcha-secret:/etc/contact-service/captcha-secret
 Restart=on-failure
-# Longer than SEND_TIMEOUT, so that a mail in progress is still sent
-TimeoutStopSec=25
+# Longer than the timeouts for Akismet and the mail server together, so that a
+# mail in progress is still sent
+TimeoutStopSec=30
 
 DynamicUser=yes
 CapabilityBoundingSet=
